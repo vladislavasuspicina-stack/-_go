@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 
 	taskdomain "example.com/taskservice/internal/domain/task"
+	"example.com/taskservice/internal/pkg/dateutil"
 	taskusecase "example.com/taskservice/internal/usecase/task"
 )
 
@@ -27,10 +29,17 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledFor, err := parseOptionalDate(req.ScheduledFor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	created, err := h.usecase.Create(r.Context(), taskusecase.CreateInput{
-		Title:       req.Title,
-		Description: req.Description,
-		Status:      req.Status,
+		Title:        req.Title,
+		Description:  req.Description,
+		Status:       req.Status,
+		ScheduledFor: scheduledFor,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -69,10 +78,17 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledFor, err := parseOptionalDate(req.ScheduledFor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	updated, err := h.usecase.Update(r.Context(), id, taskusecase.UpdateInput{
-		Title:       req.Title,
-		Description: req.Description,
-		Status:      req.Status,
+		Title:        req.Title,
+		Description:  req.Description,
+		Status:       req.Status,
+		ScheduledFor: scheduledFor,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -98,7 +114,13 @@ func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
-	tasks, err := h.usecase.List(r.Context())
+	listInput, err := taskListInputFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	tasks, err := h.usecase.List(r.Context(), listInput)
 	if err != nil {
 		writeUsecaseError(w, err)
 		return
@@ -110,6 +132,32 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+func taskListInputFromRequest(r *http.Request) (taskusecase.ListInput, error) {
+	rawFrom := r.URL.Query().Get("scheduled_for_from")
+	rawTo := r.URL.Query().Get("scheduled_for_to")
+
+	var input taskusecase.ListInput
+	if rawFrom != "" {
+		parsed, err := dateutil.ParseDate(rawFrom)
+		if err != nil {
+			return taskusecase.ListInput{}, errors.New("invalid scheduled_for_from")
+		}
+
+		input.ScheduledForFrom = &parsed
+	}
+
+	if rawTo != "" {
+		parsed, err := dateutil.ParseDate(rawTo)
+		if err != nil {
+			return taskusecase.ListInput{}, errors.New("invalid scheduled_for_to")
+		}
+
+		input.ScheduledForTo = &parsed
+	}
+
+	return input, nil
 }
 
 func getIDFromRequest(r *http.Request) (int64, error) {
@@ -139,6 +187,19 @@ func decodeJSON(r *http.Request, dst any) error {
 	}
 
 	return nil
+}
+
+func parseOptionalDate(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, nil
+	}
+
+	parsed, err := dateutil.ParseDate(raw)
+	if err != nil {
+		return time.Time{}, errors.New("invalid scheduled_for")
+	}
+
+	return parsed, nil
 }
 
 func writeUsecaseError(w http.ResponseWriter, err error) {
